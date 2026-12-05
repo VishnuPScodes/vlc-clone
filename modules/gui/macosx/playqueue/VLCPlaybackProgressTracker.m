@@ -102,7 +102,7 @@ static const double VLCPlaybackProgressTrackerEndThreshold = .95;
     __weak typeof(self) weakSelf = self;
     _saveTimer = [NSTimer timerWithTimeInterval:VLCPlaybackProgressTracker.saveInterval
                                         repeats:YES
-                                          block:^(NSTimer * const timer) {
+                                          block:^(NSTimer * const __unused timer) {
         [weakSelf saveCurrentProgressSynchronously:NO];
     }];
     _saveTimer.tolerance = 1.;

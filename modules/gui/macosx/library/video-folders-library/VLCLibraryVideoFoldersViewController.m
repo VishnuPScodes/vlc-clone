@@ -528,7 +528,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     NSString * const searchString = _searchField.stringValue;
     const VLCLibraryVideoFoldersFilter filter = _filter;
     NSPredicate * const predicate =
-        [NSPredicate predicateWithBlock:^BOOL(VLCLibraryVideoFoldersEntry * const entry, NSDictionary * const bindings) {
+        [NSPredicate predicateWithBlock:^BOOL(VLCLibraryVideoFoldersEntry * const entry, NSDictionary * const __unused bindings) {
         return [entry matchesFilter:filter] && [entry matchesSearchString:searchString];
     }];
     NSArray<VLCLibraryVideoFoldersEntry *> * const filtered = [_allEntries filteredArrayUsingPredicate:predicate];
@@ -540,8 +540,8 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     if (selectedID >= 0) {
         const NSUInteger newIndex =
             [_displayedEntries indexOfObjectPassingTest:^BOOL(VLCLibraryVideoFoldersEntry * const entry,
-                                                              const NSUInteger idx,
-                                                              BOOL * const stop) {
+                                                              const NSUInteger __unused idx,
+                                                              BOOL * const __unused stop) {
             return entry.libraryID == selectedID;
         }];
         if (newIndex != NSNotFound) {
