@@ -34,6 +34,7 @@
 #import "main/VLCMain.h"
 
 #import "os-integration/VLCRemoteControlService.h"
+#import "playqueue/VLCPlaybackProgressTracker.h"
 #import "os-integration/iTunes.h"
 #import "os-integration/Spotify.h"
 
@@ -125,6 +126,7 @@ const CGFloat VLCVolumeDefault = 1.;
     vlc_player_vout_listener_id *_playerVoutListenerID;
     vlc_player_title_list *_currentTitleList;
     NSNotificationCenter *_defaultNotificationCenter;
+    VLCPlaybackProgressTracker *_playbackProgressTracker;
 
     /* remote control support */
     VLCRemoteControlService *_remoteControlService;
@@ -694,6 +696,7 @@ static int BossCallback(vlc_object_t *p_this,
         _position = -1.f;
         _time = VLC_TICK_INVALID;
         _p_player = player;
+        _playbackProgressTracker = [[VLCPlaybackProgressTracker alloc] initWithPlayer:player];
         vlc_player_Lock(_p_player);
         // FIXME: initialize state machine here
         _playerListenerID = vlc_player_AddListener(_p_player,
@@ -760,6 +763,7 @@ static int BossCallback(vlc_object_t *p_this,
     libvlc_int_t *libvlc = vlc_object_instance(getIntf());
     var_DelCallback(libvlc, "intf-boss", BossCallback, (__bridge void *)self);
 
+    [_playbackProgressTracker invalidate];
     [self onPlaybackHasTruelyEnded:nil];
     [_remoteControlService unsubscribeFromRemoteCommands];
     if (_currentTitleList) {
@@ -985,6 +989,7 @@ static int BossCallback(vlc_object_t *p_this,
     /* instead of using vlc_player_GetState, we cache the state and provide it through a synthesized getter
      * as the direct call might not reflect the actual state due the asynchronous API nature */
     _playerState = state;
+    [_playbackProgressTracker playerStateChanged:state];
 
     /* we seem to start (over), don't start other players */
     if (_playerState != VLC_PLAYER_STATE_STOPPED) {

@@ -360,6 +360,12 @@ libmacosx_plugin_la_SOURCES = \
 	gui/macosx/library/history-library/VLCLibraryHistorySection.m \
 	gui/macosx/library/history-library/VLCLibraryHistoryViewController.h \
 	gui/macosx/library/history-library/VLCLibraryHistoryViewController.m \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersEntry.h \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersEntry.m \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersTableCellViews.h \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersTableCellViews.m \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersViewController.h \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersViewController.m \
 	gui/macosx/library/media-source/VLCLibraryMediaSourceViewController.h \
 	gui/macosx/library/media-source/VLCLibraryMediaSourceViewController.m \
 	gui/macosx/library/media-source/VLCMediaSource.h \
@@ -470,6 +476,8 @@ libmacosx_plugin_la_SOURCES = \
 	gui/macosx/playqueue/VLCPlayerChapter.m \
 	gui/macosx/playqueue/VLCPlayerController.h \
 	gui/macosx/playqueue/VLCPlayerController.m \
+	gui/macosx/playqueue/VLCPlaybackProgressTracker.h \
+	gui/macosx/playqueue/VLCPlaybackProgressTracker.m \
 	gui/macosx/playqueue/VLCPlayerTitle.h \
 	gui/macosx/playqueue/VLCPlayerTitle.m \
 	gui/macosx/playqueue/VLCPlayQueueController.h \

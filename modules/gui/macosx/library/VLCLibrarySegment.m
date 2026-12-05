@@ -58,6 +58,8 @@
 
 #import "library/video-library/VLCLibraryVideoViewController.h"
 
+#import "library/video-folders-library/VLCLibraryVideoFoldersViewController.h"
+
 #import <vlc_modules.h>
 
 NSString * const VLCLibraryBookmarkedLocationsKey = @"VLCLibraryBookmarkedLocations";
@@ -249,6 +251,40 @@ NSArray<NSString *> *defaultBookmarkedLocations()
         self.internalToolbarDisplayFlags = VLCLibraryWindowToolbarDisplayFlagToggleViewModeSegmentButton |
                                            VLCLibraryWindowToolbarDisplayFlagLibrarySearchBar |
                                            VLCLibraryWindowToolbarDisplayFlagClearHistoryButton;
+    }
+    return self;
+}
+
+@end
+
+// MARK: - VLCLibraryVideoFoldersSegment
+
+@interface VLCLibraryVideoFoldersSegment : VLCLibrarySegment
+@end
+
+@implementation VLCLibraryVideoFoldersSegment
+
+- (instancetype)init
+{
+    self = [super initWithSegmentType:VLCLibraryVideoFoldersSegmentType];
+    if (self) {
+        self.internalDisplayString = _NS("Video Library");
+        if (@available(macOS 11.0, *)) {
+            self.internalDisplayImage = [NSImage imageWithSystemSymbolName:@"play.rectangle.on.rectangle"
+                                                  accessibilityDescription:@"Video Library icon"];
+        } else {
+            self.internalDisplayImage = [NSImage imageNamed:NSImageNameFolder];
+        }
+        self.internalMediaLibraryRequired = YES;
+        self.internalLibraryViewControllerClass = VLCLibraryVideoFoldersViewController.class;
+        self.internalLibraryViewControllerCreator = ^{
+            return [[VLCLibraryVideoFoldersViewController alloc] initWithLibraryWindow:VLCMain.sharedInstance.libraryWindow];
+        };
+        self.internalLibraryViewPresenter = ^(VLCLibraryAbstractSegmentViewController * const controller) {
+            [(VLCLibraryVideoFoldersViewController *)controller presentVideoFoldersView];
+        };
+        /* The view provides its own search field, sorting and filtering */
+        self.internalToolbarDisplayFlags = 0;
     }
     return self;
 }
@@ -976,6 +1012,7 @@ NSArray<NSString *> *defaultBookmarkedLocations()
         [segments addObjectsFromArray:@[
             [[VLCLibraryHomeSegment alloc] init],
             [[VLCLibraryHeaderSegment alloc] initWithDisplayString:_NS("Library")],
+            [[VLCLibraryVideoFoldersSegment alloc] init],
             [[VLCLibraryFavoritesSegment alloc] init],
             [[VLCLibraryHistorySegment alloc] init],
             [[VLCLibraryVideoSegment alloc] init],
@@ -1003,6 +1040,8 @@ NSArray<NSString *> *defaultBookmarkedLocations()
             return [[VLCLibraryFavoritesSegment alloc] init];
         case VLCLibraryHistorySegmentType:
             return [[VLCLibraryHistorySegment alloc] init];
+        case VLCLibraryVideoFoldersSegmentType:
+            return [[VLCLibraryVideoFoldersSegment alloc] init];
         case VLCLibraryVideoSegmentType:
             return [[VLCLibraryVideoSegment alloc] init];
         case VLCLibraryShowsVideoSubSegmentType:

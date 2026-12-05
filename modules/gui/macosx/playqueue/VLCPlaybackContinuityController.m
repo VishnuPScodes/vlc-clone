@@ -148,12 +148,25 @@ static NSString *VLCRecentlyPlayedMediaListKey = @"recentlyPlayedMediaList";
 
 - (void)continuePlaybackWhereYouLeftOff:(VLCInputItem *)inputItem player:(VLCPlayerController *)playerController
 {
+    if (!inputItem)
+        return;
+
+    /* Requests made when explicitly opening a media (e.g. from the Video
+     * Library) only apply to that media, and only once. */
+    NSString * const mrl = inputItem.MRL;
+    NSString * const fromBeginningMRL = playerController.mediaMRLToPlayFromBeginning;
+    NSString * const resumeWithoutAskingMRL = playerController.mediaMRLToResumeWithoutAsking;
+    playerController.mediaMRLToPlayFromBeginning = nil;
+    playerController.mediaMRLToResumeWithoutAsking = nil;
+    if (fromBeginningMRL != nil && [fromBeginningMRL isEqualToString:mrl])
+        return;
+    const BOOL resumeWithoutAsking = resumeWithoutAskingMRL != nil && [resumeWithoutAskingMRL isEqualToString:mrl];
+
     int settingValue = (int)config_GetInt("macosx-continue-playback");
     if (settingValue == 2) // never resume
         return;
-
-    if (!inputItem)
-        return;
+    if (resumeWithoutAsking)
+        settingValue = 1; // always
 
     /* allow the user to over-write the start/stop/run-time */
     NSArray<NSString *> * const options = inputItem.options;
@@ -198,7 +211,13 @@ static NSString *VLCRecentlyPlayedMediaListKey = @"recentlyPlayedMediaList";
     NSParameterAssert(libraryMediaItem != nil);
 
     const float lastPlaybackPosition = libraryMediaItem.progress;
-    const int64_t duration = playerController.durationOfCurrentMediaItem;
+    /* Duration in milliseconds: prefer the one known by the media library, the
+     * player may not know it yet when the media just started. */
+    int64_t duration = libraryMediaItem.duration;
+    if (duration <= 0) {
+        const vlc_tick_t playerDuration = playerController.durationOfCurrentMediaItem;
+        duration = playerDuration > 0 ? MS_FROM_VLC_TICK(playerDuration) : 0;
+    }
     const BOOL isAlbumTrack = libraryMediaItem.mediaSubType == VLC_ML_MEDIA_SUBTYPE_ALBUMTRACK;
 
     if (lastPlaybackPosition < MinimumStorePercent || duration < MinimumDuration || isAlbumTrack) {

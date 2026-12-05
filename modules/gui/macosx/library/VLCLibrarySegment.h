@@ -52,6 +52,7 @@ typedef NS_ENUM(NSInteger, VLCLibrarySegmentType) {
     VLCLibraryBrowseBookmarkedLocationSubSegmentType,
     VLCLibraryStreamsSegmentType,
     VLCLibraryHistorySegmentType,
+    VLCLibraryVideoFoldersSegmentType,
     VLCLibraryHighSentinelSegment,
 };
 
