@@ -44,14 +44,28 @@ jobs:
           echo "VLC_CCACHE_BINS_PATH=$RUNNER_TEMP/ccache-bin" >> "$GITHUB_ENV"
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: .ccache
           key: ccache-macos-arm64-${{ github.sha }}
           restore-keys: ccache-macos-arm64-
 
+      - name: Provide the SDK path referenced by the prebuilt contribs
+        run: |
+          # The prebuilt contribs were built by VideoLAN's CI with another
+          # Xcode and some of their .pc/.la files hardcode its SDK path.
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          SDKS_DIR=/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs
+          sudo mkdir -p "$SDKS_DIR"
+          for v in 26.0 26.1 26.2 26.3 26.4; do
+            [ -e "$SDKS_DIR/MacOSX$v.sdk" ] || sudo ln -s "$SDK" "$SDKS_DIR/MacOSX$v.sdk"
+          done
+          ls -la "$SDKS_DIR"
+
       - name: Build VLC and package dmg
         run: |
+          # ncurses (terminal interface) is not needed for VLC.app
+          export VLC_CONFIGURE_ARGS="--disable-ncurses"
           export VLC_PREBUILT_CONTRIBS_URL="https://artifacts.videolan.org/vlc/macos-arm64/vlc-contrib-${HOST_ARCH}-apple-darwin${VLC_FORCE_KERNELVERSION}-${VLC_CONTRIB_SHA}.tar.zst"
           echo "Using prebuilt contribs: $VLC_PREBUILT_CONTRIBS_URL"
           mkdir -p build && cd build
@@ -61,6 +75,13 @@ jobs:
       - name: ccache stats
         if: always()
         run: ccache --show-stats || true
+
+      - name: Save ccache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: .ccache
+          key: ccache-macos-arm64-${{ github.sha }}
 
       - name: Upload dmg
         uses: actions/upload-artifact@v4
