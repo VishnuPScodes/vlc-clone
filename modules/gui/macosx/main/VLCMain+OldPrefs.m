@@ -123,7 +123,7 @@ static const int kCurrentPreferencesVersion = 4;
 
         // Do NOT add the current plist file here as this would conflict with caching.
         // Instead, just reset below.
-        NSArray *ourPreferences = @[[[NSURL alloc] initFileURLWithPath:[preferences stringByAppendingPathComponent:@"org.videolan.vlc"]],
+        NSArray *ourPreferences = @[[[NSURL alloc] initFileURLWithPath:[preferences stringByAppendingPathComponent:NSBundle.mainBundle.bundleIdentifier ?: @"org.videolan.vlc"]],
                                     [[NSURL alloc] initFileURLWithPath:[preferences stringByAppendingPathComponent:@"VLC"]]];
 
         [NSWorkspace.sharedWorkspace recycleURLs:ourPreferences completionHandler:^(NSDictionary * __unused newURLs, NSError * __unused error){

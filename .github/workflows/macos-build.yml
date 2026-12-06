@@ -77,9 +77,23 @@ jobs:
           ../extras/package/macosx/build.sh -a "$HOST_ARCH" -i n -d -j "$(sysctl -n hw.ncpu)"
           ls -la *.dmg
 
+      - name: Package "VLC New" dmg
+        run: |
+          # The app is renamed so it can live next to a regular VLC install.
+          # Its bundle identifier (org.videolan.vlc-new, see share/Info.plist.in)
+          # also gives it separate preferences, media library and caches.
+          rm -rf dist && mkdir dist
+          ditto build/VLC.app "dist/VLC New.app"
+          codesign --force --deep --sign - "dist/VLC New.app"
+          codesign --verify --deep --strict "dist/VLC New.app"
+          ln -s /Applications dist/Applications
+          hdiutil create -volname "VLC New" -srcfolder dist -fs HFS+ -format UDZO -ov "VLC-New-arm64.dmg"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleName" -c "Print :CFBundleIdentifier" "dist/VLC New.app/Contents/Info.plist"
+          ls -la VLC-New-arm64.dmg
+
       - name: Check minimum macOS version of all binaries
         run: |
-          cd build
+          cd dist
           bad=0
           while IFS= read -r -d '' f; do
             file "$f" | grep -q 'Mach-O' || continue
@@ -88,7 +102,7 @@ jobs:
               echo "::error::$f requires macOS $minos"
               bad=1
             fi
-          done < <(find VLC.app -type f -print0)
+          done < <(find "VLC New.app" -type f -print0)
           [ "$bad" = 0 ] && echo "All binaries run on macOS 11.0 or later"
           exit $bad
 
@@ -106,8 +120,8 @@ jobs:
       - name: Upload dmg
         uses: actions/upload-artifact@v4
         with:
-          name: VLC-video-library-arm64
-          path: build/vlc-*.dmg
+          name: VLC-New-arm64
+          path: VLC-New-arm64.dmg
           if-no-files-found: error
           retention-days: 14
 
