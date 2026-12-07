@@ -28,7 +28,8 @@
 #import "library/VLCLibrarySegment.h"
 #import "library/VLCLibraryWindow.h"
 #import "library/video-folders-library/VLCLibraryVideoFoldersEntry.h"
-#import "library/video-folders-library/VLCLibraryVideoFoldersTableCellViews.h"
+#import "library/video-folders-library/VLCLibraryVideoFoldersGridItem.h"
+#import "library/video-folders-library/VLCLibraryVideoFoldersNode.h"
 #import "main/VLCMain.h"
 #import "playqueue/VLCPlayQueueController.h"
 #import "playqueue/VLCPlayerController.h"
@@ -39,58 +40,109 @@
 static NSString * const VLCVideoFoldersSortKeyDefaultsKey = @"VLCLibraryVideoFoldersSortKey";
 static NSString * const VLCVideoFoldersSortAscendingDefaultsKey = @"VLCLibraryVideoFoldersSortAscending";
 static NSString * const VLCVideoFoldersFilterDefaultsKey = @"VLCLibraryVideoFoldersFilter";
+static NSString * const VLCVideoFoldersCurrentPathDefaultsKey = @"VLCLibraryVideoFoldersCurrentPath";
 
-static NSString * const VLCVideoFoldersThumbnailColumn = @"thumbnail";
-static NSString * const VLCVideoFoldersNameColumn = @"name";
-static NSString * const VLCVideoFoldersDurationColumn = @"duration";
-static NSString * const VLCVideoFoldersProgressColumn = @"progress";
-static NSString * const VLCVideoFoldersLastWatchedColumn = @"lastWatched";
-
-static const CGFloat VLCVideoFoldersRowHeight = 60.;
 static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
 
-// MARK: - Table view handling the return key
+// MARK: - Collection view forwarding double clicks, keys and context menus
 
-@interface VLCLibraryVideoFoldersTableView : NSTableView
+@class VLCLibraryVideoFoldersCollectionView;
+
+@protocol VLCLibraryVideoFoldersCollectionViewActions <NSObject>
+- (void)collectionView:(VLCLibraryVideoFoldersCollectionView *)collectionView
+activateItemAtIndexPath:(NSIndexPath *)indexPath;
+- (void)collectionViewRequestsNavigationBack:(VLCLibraryVideoFoldersCollectionView *)collectionView;
+- (nullable NSMenu *)collectionView:(VLCLibraryVideoFoldersCollectionView *)collectionView
+        menuForItemAtIndexPath:(NSIndexPath *)indexPath;
 @end
 
-@implementation VLCLibraryVideoFoldersTableView
+@interface VLCLibraryVideoFoldersCollectionView : NSCollectionView
+@property (weak) id<VLCLibraryVideoFoldersCollectionViewActions> actionDelegate;
+@end
+
+@implementation VLCLibraryVideoFoldersCollectionView
+
+- (nullable NSIndexPath *)indexPathForEvent:(NSEvent *)event
+{
+    const NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    return [self indexPathForItemAtPoint:point];
+}
+
+- (void)mouseDown:(NSEvent *)event
+{
+    [super mouseDown:event];
+    if (event.clickCount == 2) {
+        NSIndexPath * const indexPath = [self indexPathForEvent:event];
+        if (indexPath != nil) {
+            [self.actionDelegate collectionView:self activateItemAtIndexPath:indexPath];
+        }
+    }
+}
 
 - (void)keyDown:(NSEvent *)event
 {
     const unsigned short keyCode = event.keyCode;
-    /* return and keypad enter */
-    if ((keyCode == 36 || keyCode == 76) && self.selectedRow >= 0 && self.doubleAction != NULL) {
-        [NSApp sendAction:self.doubleAction to:self.target from:self];
+    const NSEventModifierFlags modifiers = event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
+
+    /* return or keypad enter: open the selected folder or play the selected video */
+    if (keyCode == 36 || keyCode == 76) {
+        NSIndexPath * const indexPath = self.selectionIndexPaths.anyObject;
+        if (indexPath != nil) {
+            [self.actionDelegate collectionView:self activateItemAtIndexPath:indexPath];
+        }
+        return;
+    }
+    /* delete, cmd+[ or cmd+up arrow: go to the parent folder */
+    if (keyCode == 51 ||
+        (keyCode == 33 && modifiers == NSEventModifierFlagCommand) ||
+        (keyCode == 126 && (modifiers & NSEventModifierFlagCommand))) {
+        [self.actionDelegate collectionViewRequestsNavigationBack:self];
         return;
     }
     [super keyDown:event];
+}
+
+- (nullable NSMenu *)menuForEvent:(NSEvent *)event
+{
+    NSIndexPath * const indexPath = [self indexPathForEvent:event];
+    if (indexPath == nil) {
+        return nil;
+    }
+    self.selectionIndexPaths = [NSSet setWithObject:indexPath];
+    return [self.actionDelegate collectionView:self menuForItemAtIndexPath:indexPath];
 }
 
 @end
 
 // MARK: - View controller
 
-@interface VLCLibraryVideoFoldersViewController () <NSTableViewDataSource, NSTableViewDelegate, NSMenuDelegate>
+@interface VLCLibraryVideoFoldersViewController () <NSCollectionViewDataSource,
+                                                    NSCollectionViewDelegate,
+                                                    VLCLibraryVideoFoldersCollectionViewActions>
 {
     NSView *_containerView;
+    NSButton *_backButton;
+    NSPathControl *_pathControl;
     NSButton *_addFolderButton;
-    NSPopUpButton *_foldersButton;
     NSButton *_refreshButton;
     NSSegmentedControl *_filterControl;
+    NSPopUpButton *_sortButton;
     NSSearchField *_searchField;
     NSTextField *_statusLabel;
     NSProgressIndicator *_scanIndicator;
-    VLCLibraryVideoFoldersTableView *_tableView;
-    NSScrollView *_tableScrollView;
+    VLCLibraryVideoFoldersCollectionView *_collectionView;
+    NSScrollView *_scrollView;
     NSStackView *_emptyStateView;
     NSTextField *_emptyStateLabel;
     NSButton *_emptyStateAddFolderButton;
-    NSMenu *_contextMenu;
 
     NSArray<VLCLibraryVideoFoldersEntry *> *_allEntries;
-    NSArray<VLCLibraryVideoFoldersEntry *> *_displayedEntries;
     NSArray<VLCMediaLibraryEntryPoint *> *_folders;
+    NSArray<VLCLibraryVideoFoldersNode *> *_nodes;
+    /* nil: top level, showing the library folders */
+    NSString *_currentPath;
+    /* folder to select after navigating back to its parent */
+    NSString *_identifierToSelect;
     NSString *_sortKey;
     BOOL _sortAscending;
     VLCLibraryVideoFoldersFilter _filter;
@@ -98,6 +150,8 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     BOOL _reloadScheduled;
     BOOL _scanning;
     BOOL _initialFetchDone;
+    /* path of a folder just added, to open once the media library knows it */
+    NSString *_pendingFolderToOpen;
 }
 @end
 
@@ -108,16 +162,12 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     self = [super initWithLibraryWindow:libraryWindow];
     if (self) {
         _allEntries = @[];
-        _displayedEntries = @[];
         _folders = @[];
+        _nodes = @[];
 
         NSUserDefaults * const defaults = NSUserDefaults.standardUserDefaults;
         NSString * const storedSortKey = [defaults stringForKey:VLCVideoFoldersSortKeyDefaultsKey];
-        NSArray<NSString *> * const validSortKeys = @[VLCLibraryVideoFoldersSortKeyName,
-                                                     VLCLibraryVideoFoldersSortKeyDuration,
-                                                     VLCLibraryVideoFoldersSortKeyLastWatched,
-                                                     VLCLibraryVideoFoldersSortKeyProgress];
-        _sortKey = [validSortKeys containsObject:storedSortKey] ? storedSortKey : VLCLibraryVideoFoldersSortKeyName;
+        _sortKey = [self.class.sortKeys containsObject:storedSortKey] ? storedSortKey : VLCLibraryVideoFoldersSortKeyName;
         _sortAscending = [defaults objectForKey:VLCVideoFoldersSortAscendingDefaultsKey] != nil
             ? [defaults boolForKey:VLCVideoFoldersSortAscendingDefaultsKey]
             : YES;
@@ -126,6 +176,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
                    storedFilter <= VLCLibraryVideoFoldersFilterCompleted)
             ? (VLCLibraryVideoFoldersFilter)storedFilter
             : VLCLibraryVideoFoldersFilterAll;
+        _currentPath = [defaults stringForKey:VLCVideoFoldersCurrentPathDefaultsKey];
 
         [self setupViews];
         [self connect];
@@ -138,39 +189,76 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 
++ (NSArray<NSString *> *)sortKeys
+{
+    return @[VLCLibraryVideoFoldersSortKeyName,
+             VLCLibraryVideoFoldersSortKeyDuration,
+             VLCLibraryVideoFoldersSortKeyProgress,
+             VLCLibraryVideoFoldersSortKeyLastWatched];
+}
+
++ (NSArray<NSString *> *)sortTitles
+{
+    return @[_NS("Name"), _NS("Duration"), _NS("Watching Progress"), _NS("Last Watched")];
+}
+
 // MARK: - View setup
+
+- (NSButton *)toolbarButtonWithTitle:(NSString *)title symbol:(NSString *)symbol action:(SEL)action
+{
+    NSButton * const button = [NSButton buttonWithTitle:title target:self action:action];
+    button.bezelStyle = NSBezelStyleRounded;
+    if (@available(macOS 11.0, *)) {
+        button.image = [NSImage imageWithSystemSymbolName:symbol accessibilityDescription:nil];
+        button.imagePosition = title.length > 0 ? NSImageLeading : NSImageOnly;
+    }
+    return button;
+}
 
 - (void)setupViews
 {
     _containerView = [[NSView alloc] init];
     _containerView.translatesAutoresizingMaskIntoConstraints = NO;
 
-    // Header: folder management, filter and search
-    _addFolderButton = [NSButton buttonWithTitle:_NS("Add Folder…")
-                                          target:self
-                                          action:@selector(addFolder:)];
-    _addFolderButton.toolTip = _NS("Add a folder from your Mac to the Video Library");
+    // First row: navigation and folder management
+    _backButton = [self toolbarButtonWithTitle:@"" symbol:@"chevron.left" action:@selector(goBack:)];
     if (@available(macOS 11.0, *)) {
-        _addFolderButton.image = [NSImage imageWithSystemSymbolName:@"folder.badge.plus"
-                                           accessibilityDescription:nil];
-        _addFolderButton.imagePosition = NSImageLeading;
+    } else {
+        _backButton.title = @"‹";
     }
+    _backButton.toolTip = _NS("Back to the parent folder");
 
-    _foldersButton = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
-    _foldersButton.toolTip = _NS("Folders in the Video Library");
-    _foldersButton.menu.delegate = self;
-    [self rebuildFoldersMenu];
+    _pathControl = [[NSPathControl alloc] init];
+    _pathControl.translatesAutoresizingMaskIntoConstraints = NO;
+    _pathControl.pathStyle = NSPathStyleStandard;
+    _pathControl.target = self;
+    _pathControl.action = @selector(pathControlClicked:);
+    _pathControl.focusRingType = NSFocusRingTypeNone;
+    _pathControl.font = [NSFont systemFontOfSize:NSFont.systemFontSize + 1. weight:NSFontWeightSemibold];
+    [_pathControl setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_pathControl setContentHuggingPriority:NSLayoutPriorityDefaultLow
+                             forOrientation:NSLayoutConstraintOrientationHorizontal];
 
-    _refreshButton = [NSButton buttonWithTitle:_NS("Refresh")
-                                        target:self
-                                        action:@selector(refreshAllFolders:)];
-    _refreshButton.toolTip = _NS("Scan all folders again for added or removed videos");
-    if (@available(macOS 11.0, *)) {
-        _refreshButton.image = [NSImage imageWithSystemSymbolName:@"arrow.clockwise"
-                                           accessibilityDescription:nil];
-        _refreshButton.imagePosition = NSImageLeading;
-    }
+    _addFolderButton = [self toolbarButtonWithTitle:_NS("Add Folder…")
+                                             symbol:@"folder.badge.plus"
+                                             action:@selector(addFolder:)];
+    _addFolderButton.toolTip = _NS("Add a folder from your Mac: all the videos inside it become available here");
+    _refreshButton = [self toolbarButtonWithTitle:_NS("Refresh")
+                                           symbol:@"arrow.clockwise"
+                                           action:@selector(refreshAllFolders:)];
+    _refreshButton.toolTip = _NS("Scan the folders again for added or removed videos");
 
+    NSStackView * const navigationRow = [NSStackView stackViewWithViews:@[_backButton,
+                                                                          _pathControl,
+                                                                          _addFolderButton,
+                                                                          _refreshButton]];
+    navigationRow.translatesAutoresizingMaskIntoConstraints = NO;
+    navigationRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    navigationRow.alignment = NSLayoutAttributeCenterY;
+    navigationRow.spacing = 8.;
+
+    // Second row: filter, status, sort and search
     _filterControl = [NSSegmentedControl segmentedControlWithLabels:@[_NS("All"),
                                                                       _NS("Not Started"),
                                                                       _NS("In Progress"),
@@ -180,176 +268,116 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
                                                              action:@selector(filterChanged:)];
     _filterControl.selectedSegment = _filter;
 
-    _searchField = [[NSSearchField alloc] init];
-    _searchField.placeholderString = _NS("Search by file name");
-    _searchField.target = self;
-    _searchField.action = @selector(searchChanged:);
-    [_searchField.widthAnchor constraintGreaterThanOrEqualToConstant:160.].active = YES;
-    [_searchField.widthAnchor constraintLessThanOrEqualToConstant:260.].active = YES;
-
-    NSView * const spacer = [[NSView alloc] init];
-    [spacer setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
-                       forOrientation:NSLayoutConstraintOrientationHorizontal];
-
-    NSStackView * const headerStack = [NSStackView stackViewWithViews:@[_addFolderButton,
-                                                                        _foldersButton,
-                                                                        _refreshButton,
-                                                                        spacer,
-                                                                        _filterControl,
-                                                                        _searchField]];
-    headerStack.translatesAutoresizingMaskIntoConstraints = NO;
-    headerStack.orientation = NSUserInterfaceLayoutOrientationHorizontal;
-    headerStack.spacing = 8.;
-    headerStack.alignment = NSLayoutAttributeCenterY;
-    [headerStack setVisibilityPriority:NSStackViewVisibilityPriorityDetachOnlyIfNecessary
-                               forView:_refreshButton];
-
-    // Status line
     _statusLabel = [NSTextField labelWithString:@""];
-    _statusLabel.translatesAutoresizingMaskIntoConstraints = NO;
     _statusLabel.font = [NSFont systemFontOfSize:NSFont.smallSystemFontSize];
     _statusLabel.textColor = NSColor.secondaryLabelColor;
     _statusLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [_statusLabel setContentCompressionResistancePriority:NSLayoutPriorityDefaultLow - 1
+                                           forOrientation:NSLayoutConstraintOrientationHorizontal];
+    [_statusLabel setContentHuggingPriority:NSLayoutPriorityDefaultLow - 1
+                             forOrientation:NSLayoutConstraintOrientationHorizontal];
 
     _scanIndicator = [[NSProgressIndicator alloc] init];
-    _scanIndicator.translatesAutoresizingMaskIntoConstraints = NO;
     _scanIndicator.style = NSProgressIndicatorStyleSpinning;
     _scanIndicator.controlSize = NSControlSizeSmall;
     _scanIndicator.displayedWhenStopped = NO;
 
-    // Table
-    _tableView = [[VLCLibraryVideoFoldersTableView alloc] init];
-    _tableView.dataSource = self;
-    _tableView.delegate = self;
-    _tableView.target = self;
-    _tableView.doubleAction = @selector(playClickedOrSelectedEntry:);
-    _tableView.rowHeight = VLCVideoFoldersRowHeight;
-    _tableView.allowsMultipleSelection = NO;
-    _tableView.allowsEmptySelection = YES;
-    _tableView.allowsColumnReordering = NO;
-    _tableView.usesAlternatingRowBackgroundColors = YES;
-    _tableView.columnAutoresizingStyle = NSTableViewUniformColumnAutoresizingStyle;
-    _tableView.intercellSpacing = NSMakeSize(4., 0.);
-    if (@available(macOS 11.0, *)) {
-        _tableView.style = NSTableViewStyleFullWidth;
-    }
+    _sortButton = [[NSPopUpButton alloc] initWithFrame:NSZeroRect pullsDown:YES];
+    _sortButton.toolTip = _NS("Sort videos");
+    [self rebuildSortMenu];
 
-    [self addColumnWithIdentifier:VLCVideoFoldersThumbnailColumn
-                            title:@""
-                            width:100.
-                         minWidth:100.
-                         maxWidth:100.
-                          sortKey:nil];
-    [self addColumnWithIdentifier:VLCVideoFoldersNameColumn
-                            title:_NS("Video")
-                            width:360.
-                         minWidth:180.
-                         maxWidth:CGFLOAT_MAX
-                          sortKey:VLCLibraryVideoFoldersSortKeyName];
-    [self addColumnWithIdentifier:VLCVideoFoldersDurationColumn
-                            title:_NS("Duration")
-                            width:80.
-                         minWidth:70.
-                         maxWidth:120.
-                          sortKey:VLCLibraryVideoFoldersSortKeyDuration];
-    [self addColumnWithIdentifier:VLCVideoFoldersProgressColumn
-                            title:_NS("Watching Progress")
-                            width:190.
-                         minWidth:150.
-                         maxWidth:320.
-                          sortKey:VLCLibraryVideoFoldersSortKeyProgress];
-    [self addColumnWithIdentifier:VLCVideoFoldersLastWatchedColumn
-                            title:_NS("Last Watched")
-                            width:150.
-                         minWidth:110.
-                         maxWidth:240.
-                          sortKey:VLCLibraryVideoFoldersSortKeyLastWatched];
-    _tableView.sortDescriptors = @[[NSSortDescriptor sortDescriptorWithKey:_sortKey ascending:_sortAscending]];
+    _searchField = [[NSSearchField alloc] init];
+    _searchField.placeholderString = _NS("Search videos in this folder");
+    _searchField.target = self;
+    _searchField.action = @selector(searchChanged:);
+    [_searchField.widthAnchor constraintGreaterThanOrEqualToConstant:170.].active = YES;
+    [_searchField.widthAnchor constraintLessThanOrEqualToConstant:260.].active = YES;
 
-    _contextMenu = [[NSMenu alloc] init];
-    _contextMenu.delegate = self;
-    _tableView.menu = _contextMenu;
+    NSStackView * const optionsRow = [NSStackView stackViewWithViews:@[_filterControl,
+                                                                       _scanIndicator,
+                                                                       _statusLabel,
+                                                                       _sortButton,
+                                                                       _searchField]];
+    optionsRow.translatesAutoresizingMaskIntoConstraints = NO;
+    optionsRow.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    optionsRow.alignment = NSLayoutAttributeCenterY;
+    optionsRow.spacing = 10.;
+    [optionsRow setCustomSpacing:6. afterView:_scanIndicator];
 
-    _tableScrollView = [[NSScrollView alloc] init];
-    _tableScrollView.translatesAutoresizingMaskIntoConstraints = NO;
-    _tableScrollView.documentView = _tableView;
-    _tableScrollView.hasVerticalScroller = YES;
-    _tableScrollView.hasHorizontalScroller = NO;
-    _tableScrollView.autohidesScrollers = YES;
-    _tableScrollView.borderType = NSNoBorder;
+    // Grid
+    NSCollectionViewFlowLayout * const layout = [[NSCollectionViewFlowLayout alloc] init];
+    layout.itemSize = VLCLibraryVideoFoldersGridItem.itemSize;
+    layout.minimumInteritemSpacing = 12.;
+    layout.minimumLineSpacing = 16.;
+    layout.sectionInset = NSEdgeInsetsMake(8., 12., 16., 12.);
+
+    _collectionView = [[VLCLibraryVideoFoldersCollectionView alloc] init];
+    _collectionView.collectionViewLayout = layout;
+    _collectionView.dataSource = self;
+    _collectionView.delegate = self;
+    _collectionView.actionDelegate = self;
+    _collectionView.selectable = YES;
+    _collectionView.allowsMultipleSelection = NO;
+    _collectionView.allowsEmptySelection = YES;
+    _collectionView.backgroundColors = @[NSColor.clearColor];
+    [_collectionView registerClass:VLCLibraryVideoFoldersGridItem.class
+             forItemWithIdentifier:VLCLibraryVideoFoldersGridItemIdentifier];
+
+    _scrollView = [[NSScrollView alloc] init];
+    _scrollView.translatesAutoresizingMaskIntoConstraints = NO;
+    _scrollView.documentView = _collectionView;
+    _scrollView.hasVerticalScroller = YES;
+    _scrollView.hasHorizontalScroller = NO;
+    _scrollView.autohidesScrollers = YES;
+    _scrollView.borderType = NSNoBorder;
+    _scrollView.drawsBackground = NO;
     /* Leave room for the floating controls bar at the bottom of the window */
-    _tableScrollView.automaticallyAdjustsContentInsets = NO;
-    _tableScrollView.contentInsets =
+    _scrollView.automaticallyAdjustsContentInsets = NO;
+    _scrollView.contentInsets =
         NSEdgeInsetsMake(0., 0., VLCUIUnits.libraryWindowControlsBarHeight + VLCUIUnits.largeSpacing * 2, 0.);
 
-    // Empty state, shown above the table when there is nothing to list
+    // Empty state
     _emptyStateLabel = [NSTextField wrappingLabelWithString:@""];
     _emptyStateLabel.alignment = NSTextAlignmentCenter;
     _emptyStateLabel.textColor = NSColor.secondaryLabelColor;
     _emptyStateLabel.font = [NSFont systemFontOfSize:NSFont.systemFontSize + 2.];
-    [_emptyStateLabel.widthAnchor constraintLessThanOrEqualToConstant:420.].active = YES;
-    _emptyStateAddFolderButton = [NSButton buttonWithTitle:_NS("Add Folder…")
+    [_emptyStateLabel.widthAnchor constraintLessThanOrEqualToConstant:440.].active = YES;
+    _emptyStateAddFolderButton = [NSButton buttonWithTitle:_NS("Choose a Folder…")
                                                     target:self
                                                     action:@selector(addFolder:)];
+    _emptyStateAddFolderButton.keyEquivalent = @"\r";
     _emptyStateView = [NSStackView stackViewWithViews:@[_emptyStateLabel, _emptyStateAddFolderButton]];
     _emptyStateView.translatesAutoresizingMaskIntoConstraints = NO;
     _emptyStateView.orientation = NSUserInterfaceLayoutOrientationVertical;
-    _emptyStateView.spacing = 12.;
+    _emptyStateView.spacing = 14.;
     _emptyStateView.hidden = YES;
 
-    [_containerView addSubview:headerStack];
-    [_containerView addSubview:_statusLabel];
-    [_containerView addSubview:_scanIndicator];
-    [_containerView addSubview:_tableScrollView];
+    [_containerView addSubview:navigationRow];
+    [_containerView addSubview:optionsRow];
+    [_containerView addSubview:_scrollView];
     [_containerView addSubview:_emptyStateView];
 
     [NSLayoutConstraint activateConstraints:@[
-        [headerStack.topAnchor constraintEqualToAnchor:_containerView.topAnchor
-                                              constant:VLCUIUnits.libraryWindowContentSafeTopInset + VLCUIUnits.mediumSpacing],
-        [headerStack.leadingAnchor constraintEqualToAnchor:_containerView.leadingAnchor constant:16.],
-        [headerStack.trailingAnchor constraintEqualToAnchor:_containerView.trailingAnchor constant:-16.],
+        [navigationRow.topAnchor constraintEqualToAnchor:_containerView.topAnchor
+                                                constant:VLCUIUnits.libraryWindowContentSafeTopInset + VLCUIUnits.mediumSpacing],
+        [navigationRow.leadingAnchor constraintEqualToAnchor:_containerView.leadingAnchor constant:16.],
+        [navigationRow.trailingAnchor constraintEqualToAnchor:_containerView.trailingAnchor constant:-16.],
 
-        [_statusLabel.topAnchor constraintEqualToAnchor:headerStack.bottomAnchor constant:8.],
-        [_statusLabel.leadingAnchor constraintEqualToAnchor:headerStack.leadingAnchor],
-        [_scanIndicator.leadingAnchor constraintEqualToAnchor:_statusLabel.trailingAnchor constant:6.],
-        [_scanIndicator.centerYAnchor constraintEqualToAnchor:_statusLabel.centerYAnchor],
-        [_scanIndicator.trailingAnchor constraintLessThanOrEqualToAnchor:headerStack.trailingAnchor],
+        [optionsRow.topAnchor constraintEqualToAnchor:navigationRow.bottomAnchor constant:8.],
+        [optionsRow.leadingAnchor constraintEqualToAnchor:navigationRow.leadingAnchor],
+        [optionsRow.trailingAnchor constraintEqualToAnchor:navigationRow.trailingAnchor],
 
-        [_tableScrollView.topAnchor constraintEqualToAnchor:_statusLabel.bottomAnchor constant:6.],
-        [_tableScrollView.leadingAnchor constraintEqualToAnchor:_containerView.leadingAnchor],
-        [_tableScrollView.trailingAnchor constraintEqualToAnchor:_containerView.trailingAnchor],
-        [_tableScrollView.bottomAnchor constraintEqualToAnchor:_containerView.bottomAnchor],
+        [_scrollView.topAnchor constraintEqualToAnchor:optionsRow.bottomAnchor constant:8.],
+        [_scrollView.leadingAnchor constraintEqualToAnchor:_containerView.leadingAnchor constant:4.],
+        [_scrollView.trailingAnchor constraintEqualToAnchor:_containerView.trailingAnchor constant:-4.],
+        [_scrollView.bottomAnchor constraintEqualToAnchor:_containerView.bottomAnchor],
 
-        [_emptyStateView.centerXAnchor constraintEqualToAnchor:_tableScrollView.centerXAnchor],
-        [_emptyStateView.centerYAnchor constraintEqualToAnchor:_tableScrollView.centerYAnchor],
+        [_emptyStateView.centerXAnchor constraintEqualToAnchor:_scrollView.centerXAnchor],
+        [_emptyStateView.centerYAnchor constraintEqualToAnchor:_scrollView.centerYAnchor constant:-40.],
         [_emptyStateView.leadingAnchor constraintGreaterThanOrEqualToAnchor:_containerView.leadingAnchor constant:24.],
     ]];
-}
 
-- (void)addColumnWithIdentifier:(NSString *)identifier
-                          title:(NSString *)title
-                          width:(CGFloat)width
-                       minWidth:(CGFloat)minWidth
-                       maxWidth:(CGFloat)maxWidth
-                        sortKey:(nullable NSString *)sortKey
-{
-    NSTableColumn * const column = [[NSTableColumn alloc] initWithIdentifier:identifier];
-    column.title = title;
-    column.width = width;
-    column.minWidth = minWidth;
-    column.maxWidth = maxWidth;
-    column.editable = NO;
-    if (sortKey != nil) {
-        /* Name sorts ascending first, the others (longest, most recent,
-         * most watched) descending first */
-        const BOOL ascendingFirst = [sortKey isEqualToString:VLCLibraryVideoFoldersSortKeyName];
-        column.sortDescriptorPrototype = [NSSortDescriptor sortDescriptorWithKey:sortKey
-                                                                       ascending:ascendingFirst];
-        column.headerToolTip = [NSString stringWithFormat:_NS("Sort by %@"), title.lowercaseString];
-    } else {
-        column.resizingMask = NSTableColumnNoResizing;
-    }
-    [_tableView addTableColumn:column];
+    [self updateNavigationControls];
 }
 
 // MARK: - Segment presentation & connection
@@ -364,6 +392,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     [self.libraryWindow displayLibraryView:_containerView];
     [self reloadFolders];
     [self reloadEntries];
+    [self.libraryWindow makeFirstResponder:_collectionView];
 }
 
 - (void)connect
@@ -459,12 +488,33 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
             [visibleFolders addObject:folder];
         }
     }
-    _folders = [visibleFolders sortedArrayUsingComparator:^NSComparisonResult(VLCMediaLibraryEntryPoint * const a,
-                                                                              VLCMediaLibraryEntryPoint * const b) {
-        return [a.decodedMRL localizedStandardCompare:b.decodedMRL];
-    }];
-    [self rebuildFoldersMenu];
-    [self updateStatus];
+    _folders = visibleFolders.copy;
+
+    /* A folder was just added: open it as soon as the media library knows it */
+    if (_pendingFolderToOpen != nil && [self libraryFolderContainingPath:_pendingFolderToOpen] != nil) {
+        NSString * const path = _pendingFolderToOpen;
+        _pendingFolderToOpen = nil;
+        [self navigateToPath:path];
+        return;
+    }
+
+    /* The current folder was removed from the library */
+    if (_currentPath != nil && _initialFetchDone && [self libraryFolderContainingPath:_currentPath] == nil) {
+        [self navigateToPath:nil];
+        return;
+    }
+    [self rebuildNodes];
+}
+
+- (nullable VLCMediaLibraryEntryPoint *)libraryFolderContainingPath:(NSString *)path
+{
+    for (VLCMediaLibraryEntryPoint * const folder in _folders) {
+        NSString * const folderPath = [VLCLibraryVideoFoldersNode pathOfLibraryFolder:folder];
+        if (folderPath != nil && [VLCLibraryVideoFoldersNode path:path isWithinFolder:folderPath]) {
+            return folder;
+        }
+    }
+    return nil;
 }
 
 - (void)reloadEntries
@@ -481,9 +531,8 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
             };
             vlc_ml_media_list_t * const p_list = vlc_ml_list_video_media(p_ml, &queryParams);
             if (p_list != NULL) {
-                /* The media library already identifies media by their file,
-                 * but guard against duplicates if overlapping folders were
-                 * added. */
+                /* The media library identifies media by their file, but guard
+                 * against duplicates if overlapping folders were added. */
                 NSMutableSet<NSNumber *> * const seenIDs = [NSMutableSet setWithCapacity:p_list->i_nb_items];
                 NSMutableSet<NSString *> * const seenPaths = [NSMutableSet setWithCapacity:p_list->i_nb_items];
                 for (size_t i = 0; i < p_list->i_nb_items; i++) {
@@ -515,37 +564,46 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
             }
             self->_allEntries = entries.copy;
             self->_initialFetchDone = YES;
-            [self applyFilterAndSort];
+            if (self->_currentPath != nil && [self libraryFolderContainingPath:self->_currentPath] == nil) {
+                [self navigateToPath:nil];
+            } else {
+                [self rebuildNodes];
+            }
         });
     });
 }
 
-- (void)applyFilterAndSort
+- (void)rebuildNodes
 {
-    VLCLibraryVideoFoldersEntry * const selectedEntry = self.selectedEntry;
-    const int64_t selectedID = selectedEntry != nil ? selectedEntry.libraryID : -1;
+    NSString *selectedIdentifier = _identifierToSelect;
+    _identifierToSelect = nil;
+    if (selectedIdentifier == nil) {
+        NSIndexPath * const selection = _collectionView.selectionIndexPaths.anyObject;
+        if (selection != nil && (NSUInteger)selection.item < _nodes.count) {
+            selectedIdentifier = _nodes[(NSUInteger)selection.item].identifier;
+        }
+    }
 
-    NSString * const searchString = _searchField.stringValue;
-    const VLCLibraryVideoFoldersFilter filter = _filter;
-    NSPredicate * const predicate =
-        [NSPredicate predicateWithBlock:^BOOL(VLCLibraryVideoFoldersEntry * const entry, NSDictionary * const __unused bindings) {
-        return [entry matchesFilter:filter] && [entry matchesSearchString:searchString];
-    }];
-    NSArray<VLCLibraryVideoFoldersEntry *> * const filtered = [_allEntries filteredArrayUsingPredicate:predicate];
-    _displayedEntries =
-        [filtered sortedArrayUsingDescriptors:[VLCLibraryVideoFoldersEntry sortDescriptorsForKey:_sortKey
-                                                                                       ascending:_sortAscending]];
-    [_tableView reloadData];
+    _nodes = [VLCLibraryVideoFoldersNode nodesAtPath:_currentPath
+                                         withEntries:_allEntries
+                                      libraryFolders:_folders
+                                              filter:_filter
+                                        searchString:_searchField.stringValue
+                                             sortKey:_sortKey
+                                           ascending:_sortAscending];
+    [_collectionView reloadData];
 
-    if (selectedID >= 0) {
-        const NSUInteger newIndex =
-            [_displayedEntries indexOfObjectPassingTest:^BOOL(VLCLibraryVideoFoldersEntry * const entry,
-                                                              const NSUInteger __unused idx,
-                                                              BOOL * const __unused stop) {
-            return entry.libraryID == selectedID;
+    if (selectedIdentifier != nil) {
+        const NSUInteger index = [_nodes indexOfObjectPassingTest:^BOOL(VLCLibraryVideoFoldersNode * const node,
+                                                                        const NSUInteger __unused idx,
+                                                                        BOOL * const __unused stop) {
+            return [node.identifier isEqualToString:selectedIdentifier];
         }];
-        if (newIndex != NSNotFound) {
-            [_tableView selectRowIndexes:[NSIndexSet indexSetWithIndex:newIndex] byExtendingSelection:NO];
+        if (index != NSNotFound) {
+            NSIndexPath * const indexPath = [NSIndexPath indexPathForItem:(NSInteger)index inSection:0];
+            NSSet<NSIndexPath *> * const indexPaths = [NSSet setWithObject:indexPath];
+            _collectionView.selectionIndexPaths = indexPaths;
+            [_collectionView scrollToItemsAtIndexPaths:indexPaths scrollPosition:NSCollectionViewScrollPositionNearestHorizontalEdge];
         }
     }
 
@@ -553,54 +611,187 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     [self updateEmptyState];
 }
 
-- (nullable VLCLibraryVideoFoldersEntry *)entryAtRow:(NSInteger)row
+- (nullable VLCLibraryVideoFoldersNode *)nodeAtIndexPath:(nullable NSIndexPath *)indexPath
 {
-    if (row < 0 || (NSUInteger)row >= _displayedEntries.count) {
+    if (indexPath == nil || indexPath.item < 0 || (NSUInteger)indexPath.item >= _nodes.count) {
         return nil;
     }
-    return _displayedEntries[(NSUInteger)row];
+    return _nodes[(NSUInteger)indexPath.item];
 }
 
-- (nullable VLCLibraryVideoFoldersEntry *)selectedEntry
+- (nullable VLCLibraryVideoFoldersNode *)selectedNode
 {
-    return [self entryAtRow:_tableView.selectedRow];
+    return [self nodeAtIndexPath:_collectionView.selectionIndexPaths.anyObject];
 }
 
-- (nullable VLCLibraryVideoFoldersEntry *)clickedOrSelectedEntry
+// MARK: - Navigation
+
+- (void)navigateToPath:(nullable NSString *)path
 {
-    const NSInteger clickedRow = _tableView.clickedRow;
-    if (clickedRow >= 0) {
-        return [self entryAtRow:clickedRow];
+    NSString * const previousPath = _currentPath;
+    _currentPath = path.length > 0 ? path : nil;
+    if (_currentPath != nil) {
+        [NSUserDefaults.standardUserDefaults setObject:_currentPath forKey:VLCVideoFoldersCurrentPathDefaultsKey];
+    } else {
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:VLCVideoFoldersCurrentPathDefaultsKey];
     }
-    return self.selectedEntry;
+
+    /* When going up, select the folder we came from */
+    if (previousPath != nil &&
+        (_currentPath == nil || [VLCLibraryVideoFoldersNode path:previousPath isWithinFolder:_currentPath])) {
+        NSString *childPath = previousPath;
+        if (_currentPath != nil) {
+            NSString * const prefix = [_currentPath stringByAppendingString:@"/"];
+            if ([previousPath hasPrefix:prefix]) {
+                NSString * const firstComponent =
+                    [[previousPath substringFromIndex:prefix.length] componentsSeparatedByString:@"/"].firstObject;
+                childPath = [prefix stringByAppendingString:firstComponent ?: @""];
+            }
+        } else {
+            VLCMediaLibraryEntryPoint * const libraryFolder = [self libraryFolderContainingPath:previousPath];
+            NSString * const libraryFolderPath = libraryFolder != nil
+                ? [VLCLibraryVideoFoldersNode pathOfLibraryFolder:libraryFolder]
+                : nil;
+            childPath = libraryFolderPath ?: previousPath;
+        }
+        _identifierToSelect = [@"folder:" stringByAppendingString:childPath];
+    }
+
+    _searchField.stringValue = @"";
+    _collectionView.selectionIndexPaths = [NSSet set];
+    [self updateNavigationControls];
+    [self rebuildNodes];
+    [_collectionView scrollPoint:NSZeroPoint];
+    if (_identifierToSelect == nil && _nodes.count > 0) {
+        [_collectionView scrollToItemsAtIndexPaths:[NSSet setWithObject:[NSIndexPath indexPathForItem:0 inSection:0]]
+                                    scrollPosition:NSCollectionViewScrollPositionTop];
+    }
+}
+
+- (nullable NSString *)parentPathOfCurrentPath
+{
+    if (_currentPath == nil) {
+        return nil;
+    }
+    VLCMediaLibraryEntryPoint * const libraryFolder = [self libraryFolderContainingPath:_currentPath];
+    NSString * const libraryFolderPath = libraryFolder != nil
+        ? [VLCLibraryVideoFoldersNode pathOfLibraryFolder:libraryFolder]
+        : nil;
+    if (libraryFolderPath == nil || [libraryFolderPath isEqualToString:_currentPath]) {
+        return nil;
+    }
+    return _currentPath.stringByDeletingLastPathComponent;
+}
+
+- (void)updateNavigationControls
+{
+    _backButton.enabled = _currentPath != nil;
+
+    NSMutableArray<NSPathControlItem *> * const items = [NSMutableArray array];
+    NSPathControlItem * const rootItem = [[NSPathControlItem alloc] init];
+    rootItem.title = _NS("Video Library");
+    if (@available(macOS 11.0, *)) {
+        rootItem.image = [NSImage imageWithSystemSymbolName:@"play.rectangle.on.rectangle"
+                                   accessibilityDescription:nil];
+    }
+    [items addObject:rootItem];
+
+    if (_currentPath != nil) {
+        VLCMediaLibraryEntryPoint * const libraryFolder = [self libraryFolderContainingPath:_currentPath];
+        NSString * const libraryFolderPath = libraryFolder != nil
+            ? [VLCLibraryVideoFoldersNode pathOfLibraryFolder:libraryFolder]
+            : _currentPath;
+        NSMutableArray<NSString *> * const components = [NSMutableArray arrayWithObject:libraryFolderPath.lastPathComponent];
+        if ([_currentPath hasPrefix:[libraryFolderPath stringByAppendingString:@"/"]]) {
+            NSString * const relative = [_currentPath substringFromIndex:libraryFolderPath.length + 1];
+            [components addObjectsFromArray:[relative componentsSeparatedByString:@"/"]];
+        }
+        for (NSString * const component in components) {
+            if (component.length == 0) {
+                continue;
+            }
+            NSPathControlItem * const item = [[NSPathControlItem alloc] init];
+            item.title = component;
+            item.image = [NSImage imageNamed:NSImageNameFolder];
+            [items addObject:item];
+        }
+    }
+    _pathControl.pathItems = items;
+}
+
+- (IBAction)pathControlClicked:(id)sender
+{
+    NSPathControlItem * const clickedItem = _pathControl.clickedPathItem;
+    const NSUInteger index = clickedItem != nil ? [_pathControl.pathItems indexOfObject:clickedItem] : NSNotFound;
+    if (index == NSNotFound) {
+        return;
+    }
+    if (index == 0 || _currentPath == nil) {
+        [self navigateToPath:nil];
+        return;
+    }
+
+    VLCMediaLibraryEntryPoint * const libraryFolder = [self libraryFolderContainingPath:_currentPath];
+    NSString *path = libraryFolder != nil ? [VLCLibraryVideoFoldersNode pathOfLibraryFolder:libraryFolder] : nil;
+    if (path == nil) {
+        [self navigateToPath:nil];
+        return;
+    }
+    /* item 1 is the library folder, the following ones its subfolders */
+    NSString * const relative = [_currentPath hasPrefix:[path stringByAppendingString:@"/"]]
+        ? [_currentPath substringFromIndex:path.length + 1]
+        : @"";
+    NSArray<NSString *> * const components = relative.length > 0 ? [relative componentsSeparatedByString:@"/"] : @[];
+    for (NSUInteger i = 0; i + 1 < index && i < components.count; i++) {
+        path = [path stringByAppendingPathComponent:components[i]];
+    }
+    if (![path isEqualToString:_currentPath]) {
+        [self navigateToPath:path];
+    }
+}
+
+- (IBAction)goBack:(id)sender
+{
+    if (_currentPath == nil) {
+        return;
+    }
+    [self navigateToPath:[self parentPathOfCurrentPath]];
 }
 
 // MARK: - Status & empty state
 
 - (void)updateStatus
 {
-    NSUInteger unavailableFolders = 0;
-    for (VLCMediaLibraryEntryPoint * const folder in _folders) {
-        if (!folder.isPresent) {
-            unavailableFolders++;
+    NSMutableArray<NSString *> * const components = [NSMutableArray array];
+    NSUInteger folderCount = 0;
+    NSUInteger videoCount = 0;
+    for (VLCLibraryVideoFoldersNode * const node in _nodes) {
+        if (node.isFolder) {
+            folderCount++;
+        } else {
+            videoCount++;
         }
     }
 
-    NSMutableArray<NSString *> * const components = [NSMutableArray array];
-    if (_displayedEntries.count != _allEntries.count) {
-        [components addObject:[NSString stringWithFormat:_NS("%lu of %lu videos"),
-                               (unsigned long)_displayedEntries.count,
-                               (unsigned long)_allEntries.count]];
+    if (_searchField.stringValue.length > 0) {
+        [components addObject:videoCount == 1
+            ? _NS("1 result")
+            : [NSString stringWithFormat:_NS("%lu results"), (unsigned long)videoCount]];
     } else {
-        [components addObject:_allEntries.count == 1
-            ? _NS("1 video")
-            : [NSString stringWithFormat:_NS("%lu videos"), (unsigned long)_allEntries.count]];
-    }
-    [components addObject:_folders.count == 1
-        ? _NS("1 folder")
-        : [NSString stringWithFormat:_NS("%lu folders"), (unsigned long)_folders.count]];
-    if (unavailableFolders > 0) {
-        [components addObject:[NSString stringWithFormat:_NS("%lu unavailable"), (unsigned long)unavailableFolders]];
+        if (folderCount > 0) {
+            [components addObject:folderCount == 1
+                ? _NS("1 folder")
+                : [NSString stringWithFormat:_NS("%lu folders"), (unsigned long)folderCount]];
+        }
+        if (_currentPath != nil) {
+            [components addObject:videoCount == 1
+                ? _NS("1 video")
+                : [NSString stringWithFormat:_NS("%lu videos"), (unsigned long)videoCount]];
+        } else {
+            [components addObject:_allEntries.count == 1
+                ? _NS("1 video in total")
+                : [NSString stringWithFormat:_NS("%lu videos in total"), (unsigned long)_allEntries.count]];
+        }
     }
     if (_scanning) {
         [components addObject:_NS("Scanning folders…")];
@@ -616,7 +807,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
 
 - (void)updateEmptyState
 {
-    if (_displayedEntries.count > 0 || !_initialFetchDone) {
+    if (_nodes.count > 0 || !_initialFetchDone) {
         _emptyStateView.hidden = YES;
         return;
     }
@@ -624,19 +815,85 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     _emptyStateAddFolderButton.hidden = YES;
     if (_folders.count == 0) {
         _emptyStateLabel.stringValue =
-            _NS("Your Video Library is empty.\nAdd a folder from your Mac and all the videos inside it will appear here.");
+            _NS("Choose a folder on your Mac.\nAll the videos inside it, and in its subfolders, will appear here with your watching progress.");
         _emptyStateAddFolderButton.hidden = NO;
-    } else if (_allEntries.count == 0) {
-        _emptyStateLabel.stringValue = _scanning
-            ? _NS("Scanning your folders for videos…")
-            : _NS("No videos were found in your folders yet.\nUse Refresh after adding new videos.");
+    } else if (_searchField.stringValue.length > 0) {
+        _emptyStateLabel.stringValue = _NS("No videos match your search in this folder.");
+    } else if (_filter != VLCLibraryVideoFoldersFilterAll) {
+        _emptyStateLabel.stringValue = _NS("No videos in this folder match the selected filter.");
     } else {
-        _emptyStateLabel.stringValue = _NS("No videos match the current filter or search.");
+        _emptyStateLabel.stringValue = _scanning
+            ? _NS("Scanning for videos…")
+            : _NS("No videos were found in this folder.\nUse Refresh after adding new videos.");
     }
     _emptyStateView.hidden = NO;
 }
 
-// MARK: - Actions
+// MARK: - Sorting, filtering, searching
+
+- (void)rebuildSortMenu
+{
+    NSMenu * const menu = _sortButton.menu;
+    [menu removeAllItems];
+
+    NSArray<NSString *> * const keys = self.class.sortKeys;
+    NSArray<NSString *> * const titles = self.class.sortTitles;
+    const NSUInteger currentIndex = [keys indexOfObject:_sortKey];
+    NSString * const currentTitle = currentIndex != NSNotFound ? titles[currentIndex] : titles.firstObject;
+    [menu addItemWithTitle:[NSString stringWithFormat:_NS("Sort: %@ %@"), currentTitle, _sortAscending ? @"↑" : @"↓"]
+                    action:NULL
+             keyEquivalent:@""];
+
+    for (NSUInteger i = 0; i < keys.count; i++) {
+        NSMenuItem * const item = [[NSMenuItem alloc] initWithTitle:titles[i]
+                                                             action:@selector(sortKeySelected:)
+                                                      keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = keys[i];
+        item.state = [keys[i] isEqualToString:_sortKey] ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:item];
+    }
+    [menu addItem:NSMenuItem.separatorItem];
+    for (NSNumber * const ascending in @[@YES, @NO]) {
+        NSMenuItem * const item = [[NSMenuItem alloc] initWithTitle:ascending.boolValue ? _NS("Ascending") : _NS("Descending")
+                                                             action:@selector(sortOrderSelected:)
+                                                      keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = ascending;
+        item.state = ascending.boolValue == _sortAscending ? NSControlStateValueOn : NSControlStateValueOff;
+        [menu addItem:item];
+    }
+}
+
+- (void)applySortChange
+{
+    NSUserDefaults * const defaults = NSUserDefaults.standardUserDefaults;
+    [defaults setObject:_sortKey forKey:VLCVideoFoldersSortKeyDefaultsKey];
+    [defaults setBool:_sortAscending forKey:VLCVideoFoldersSortAscendingDefaultsKey];
+    [self rebuildSortMenu];
+    [self rebuildNodes];
+}
+
+- (IBAction)sortKeySelected:(NSMenuItem *)sender
+{
+    NSString * const key = sender.representedObject;
+    if (![key isKindOfClass:NSString.class]) {
+        return;
+    }
+    if (![key isEqualToString:_sortKey]) {
+        _sortKey = key;
+        /* Name sorts A-Z first, the others (longest, most watched, most
+         * recent) from the highest value first */
+        _sortAscending = [key isEqualToString:VLCLibraryVideoFoldersSortKeyName];
+    }
+    [self applySortChange];
+}
+
+- (IBAction)sortOrderSelected:(NSMenuItem *)sender
+{
+    _sortAscending = [sender.representedObject boolValue];
+    [self applySortChange];
+}
 
 - (IBAction)filterChanged:(id)sender
 {
@@ -645,63 +902,60 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
         ? (VLCLibraryVideoFoldersFilter)selected
         : VLCLibraryVideoFoldersFilterAll;
     [NSUserDefaults.standardUserDefaults setInteger:_filter forKey:VLCVideoFoldersFilterDefaultsKey];
-    [self applyFilterAndSort];
+    [self rebuildNodes];
 }
 
 - (IBAction)searchChanged:(id)sender
 {
-    [self applyFilterAndSort];
+    [self rebuildNodes];
 }
+
+// MARK: - Folder management
 
 - (IBAction)addFolder:(id)sender
 {
     NSOpenPanel * const openPanel = [NSOpenPanel openPanel];
-    openPanel.title = _NS("Add Folders to the Video Library");
-    openPanel.prompt = _NS("Add");
-    openPanel.message = _NS("All videos inside the selected folders and their subfolders will be added. No files are moved or modified.");
+    openPanel.title = _NS("Choose a Folder with Videos");
+    openPanel.prompt = _NS("Choose");
+    openPanel.message = _NS("All the videos inside the selected folders and their subfolders will be available in the Video Library. No files are moved or modified.");
     openPanel.canChooseFiles = NO;
     openPanel.canChooseDirectories = YES;
     openPanel.allowsMultipleSelection = YES;
     openPanel.canCreateDirectories = NO;
 
-    NSWindow * const window = self.libraryWindow;
-    [openPanel beginSheetModalForWindow:window completionHandler:^(const NSModalResponse response) {
+    [openPanel beginSheetModalForWindow:self.libraryWindow completionHandler:^(const NSModalResponse response) {
         if (response != NSModalResponseOK) {
             return;
         }
         VLCLibraryController * const libraryController = VLCMain.sharedInstance.libraryController;
+        NSString *folderToOpen = nil;
         for (NSURL * const url in openPanel.URLs) {
-            if ([self isURLAlreadyCovered:url]) {
+            NSString * const path = url.URLByStandardizingPath.path;
+            if (path.length == 0) {
                 continue;
+            }
+            if (folderToOpen == nil) {
+                folderToOpen = path;
+            }
+            if ([self libraryFolderContainingPath:path] != nil) {
+                continue; // already available through a library folder
             }
             const int result = [libraryController addFolderWithFileURL:url];
             if (result != VLC_SUCCESS) {
-                msg_Warn(getIntf(), "Video Library: could not add folder %s (%i)",
-                         url.path.UTF8String, result);
+                msg_Warn(getIntf(), "Video Library: could not add folder %s (%i)", path.UTF8String, result);
             }
         }
         self->_scanning = YES;
+        if (folderToOpen != nil) {
+            if ([self libraryFolderContainingPath:folderToOpen] != nil) {
+                [self navigateToPath:folderToOpen];
+            } else {
+                self->_pendingFolderToOpen = folderToOpen;
+            }
+        }
         [self updateStatus];
         [self updateEmptyState];
     }];
-}
-
-/// Whether the folder is already part of the library (itself or via a parent folder)
-- (BOOL)isURLAlreadyCovered:(NSURL *)url
-{
-    NSString * const path = url.URLByStandardizingPath.path;
-    for (VLCMediaLibraryEntryPoint * const folder in _folders) {
-        NSURL * const folderURL = [NSURL URLWithString:folder.MRL];
-        NSString * const folderPath = folderURL.URLByStandardizingPath.path;
-        if (folderPath.length == 0) {
-            continue;
-        }
-        if ([path isEqualToString:folderPath] ||
-            [path hasPrefix:[folderPath stringByAppendingString:@"/"]]) {
-            return YES;
-        }
-    }
-    return NO;
 }
 
 - (IBAction)refreshAllFolders:(id)sender
@@ -717,7 +971,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     [self scheduleReload];
 }
 
-- (IBAction)refreshFolder:(NSMenuItem *)sender
+- (IBAction)refreshLibraryFolder:(NSMenuItem *)sender
 {
     VLCMediaLibraryEntryPoint * const folder = sender.representedObject;
     NSURL * const folderURL = [NSURL URLWithString:folder.MRL];
@@ -726,18 +980,17 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     }
 }
 
-- (IBAction)showFolderInFinder:(NSMenuItem *)sender
+- (IBAction)showPathInFinder:(NSMenuItem *)sender
 {
-    VLCMediaLibraryEntryPoint * const folder = sender.representedObject;
-    NSURL * const folderURL = [NSURL URLWithString:folder.MRL];
-    if (folderURL.isFileURL && [NSFileManager.defaultManager fileExistsAtPath:folderURL.path]) {
-        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[folderURL]];
+    NSString * const path = sender.representedObject;
+    if ([path isKindOfClass:NSString.class] && [NSFileManager.defaultManager fileExistsAtPath:path]) {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
     } else {
         NSBeep();
     }
 }
 
-- (IBAction)removeFolder:(NSMenuItem *)sender
+- (IBAction)removeLibraryFolder:(NSMenuItem *)sender
 {
     VLCMediaLibraryEntryPoint * const folder = sender.representedObject;
     NSURL * const folderURL = [NSURL URLWithString:folder.MRL];
@@ -763,21 +1016,7 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     }];
 }
 
-- (IBAction)playClickedOrSelectedEntry:(id)sender
-{
-    VLCLibraryVideoFoldersEntry * const entry = self.clickedOrSelectedEntry;
-    if (entry != nil) {
-        [self playEntry:entry fromBeginning:NO];
-    }
-}
-
-- (IBAction)playFromBeginning:(id)sender
-{
-    VLCLibraryVideoFoldersEntry * const entry = self.clickedOrSelectedEntry;
-    if (entry != nil) {
-        [self playEntry:entry fromBeginning:YES];
-    }
-}
+// MARK: - Video actions
 
 - (void)playEntry:(VLCLibraryVideoFoldersEntry *)entry fromBeginning:(BOOL)fromBeginning
 {
@@ -805,214 +1044,139 @@ static const NSTimeInterval VLCVideoFoldersReloadDelay = .4;
     [VLCMain.sharedInstance.libraryController appendItemToPlayQueue:entry.mediaItem playImmediately:YES];
 }
 
-- (IBAction)markAsUnwatched:(id)sender
+- (IBAction)playSelectedVideo:(id)sender
 {
-    VLCLibraryVideoFoldersEntry * const entry = self.clickedOrSelectedEntry;
-    if (entry != nil) {
-        [entry.mediaItem markAsUnplayed];
+    VLCLibraryVideoFoldersNode * const node = self.selectedNode;
+    if (node.entry != nil) {
+        [self playEntry:node.entry fromBeginning:NO];
+    }
+}
+
+- (IBAction)playSelectedVideoFromBeginning:(id)sender
+{
+    VLCLibraryVideoFoldersNode * const node = self.selectedNode;
+    if (node.entry != nil) {
+        [self playEntry:node.entry fromBeginning:YES];
+    }
+}
+
+- (IBAction)markSelectedVideoAsNotStarted:(id)sender
+{
+    VLCLibraryVideoFoldersNode * const node = self.selectedNode;
+    if (node.entry != nil) {
+        [node.entry.mediaItem markAsUnplayed];
         [self scheduleReload];
     }
 }
 
-- (IBAction)showEntryInFinder:(id)sender
+- (IBAction)openSelectedFolder:(id)sender
 {
-    VLCLibraryVideoFoldersEntry * const entry = self.clickedOrSelectedEntry;
-    if (entry.fileURL.isFileURL && entry.fileIsReachable) {
-        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[entry.fileURL]];
-    } else {
-        NSBeep();
+    VLCLibraryVideoFoldersNode * const node = self.selectedNode;
+    if (node.isFolder && node.folderPath != nil) {
+        [self navigateToPath:node.folderPath];
     }
 }
 
-// MARK: - Menus
+// MARK: - VLCLibraryVideoFoldersCollectionViewActions
 
-- (void)rebuildFoldersMenu
+- (void)collectionView:(VLCLibraryVideoFoldersCollectionView *)collectionView
+activateItemAtIndexPath:(NSIndexPath *)indexPath
 {
-    NSMenu * const menu = _foldersButton.menu;
-    [menu removeAllItems];
-
-    // First item of a pull-down button is its title
-    NSString * const title = _folders.count > 0
-        ? [NSString stringWithFormat:_NS("Folders (%lu)"), (unsigned long)_folders.count]
-        : _NS("Folders");
-    [menu addItemWithTitle:title action:NULL keyEquivalent:@""];
-
-    if (_folders.count == 0) {
-        NSMenuItem * const emptyItem = [[NSMenuItem alloc] initWithTitle:_NS("No folders added yet")
-                                                                  action:NULL
-                                                           keyEquivalent:@""];
-        emptyItem.enabled = NO;
-        [menu addItem:emptyItem];
-    }
-
-    for (VLCMediaLibraryEntryPoint * const folder in _folders) {
-        NSString *folderTitle = folder.decodedMRL.lastPathComponent ?: folder.decodedMRL;
-        if (!folder.isPresent) {
-            folderTitle = [NSString stringWithFormat:_NS("%@ (unavailable)"), folderTitle];
-        }
-        NSMenuItem * const folderItem = [[NSMenuItem alloc] initWithTitle:folderTitle
-                                                                   action:NULL
-                                                            keyEquivalent:@""];
-        folderItem.toolTip = folder.decodedMRL;
-        if (@available(macOS 11.0, *)) {
-            folderItem.image = [NSImage imageWithSystemSymbolName:folder.isPresent ? @"folder" : @"exclamationmark.triangle"
-                                         accessibilityDescription:nil];
-        }
-
-        NSMenu * const submenu = [[NSMenu alloc] initWithTitle:folderTitle];
-        NSMenuItem * const pathItem = [[NSMenuItem alloc] initWithTitle:folder.decodedMRL
-                                                                 action:NULL
-                                                          keyEquivalent:@""];
-        pathItem.enabled = NO;
-        [submenu addItem:pathItem];
-        [submenu addItem:NSMenuItem.separatorItem];
-        for (NSArray * const spec in @[@[_NS("Refresh"), NSStringFromSelector(@selector(refreshFolder:))],
-                                       @[_NS("Show in Finder"), NSStringFromSelector(@selector(showFolderInFinder:))],
-                                       @[_NS("Remove from Library…"), NSStringFromSelector(@selector(removeFolder:))]]) {
-            NSMenuItem * const item = [[NSMenuItem alloc] initWithTitle:spec[0]
-                                                                 action:NSSelectorFromString(spec[1])
-                                                          keyEquivalent:@""];
-            item.target = self;
-            item.representedObject = folder;
-            [submenu addItem:item];
-        }
-        folderItem.submenu = submenu;
-        [menu addItem:folderItem];
-    }
-
-    [menu addItem:NSMenuItem.separatorItem];
-    NSMenuItem * const addItem = [[NSMenuItem alloc] initWithTitle:_NS("Add Folder…")
-                                                            action:@selector(addFolder:)
-                                                     keyEquivalent:@""];
-    addItem.target = self;
-    [menu addItem:addItem];
-    NSMenuItem * const refreshItem = [[NSMenuItem alloc] initWithTitle:_NS("Refresh All Folders")
-                                                                action:@selector(refreshAllFolders:)
-                                                         keyEquivalent:@""];
-    refreshItem.target = self;
-    [menu addItem:refreshItem];
-}
-
-- (void)rebuildContextMenu
-{
-    [_contextMenu removeAllItems];
-    VLCLibraryVideoFoldersEntry * const entry = self.clickedOrSelectedEntry;
-    if (entry == nil) {
+    VLCLibraryVideoFoldersNode * const node = [self nodeAtIndexPath:indexPath];
+    if (node == nil) {
         return;
     }
-
-    NSString * const playTitle = entry.watchState == VLCLibraryVideoWatchStateInProgress
-        ? _NS("Resume")
-        : _NS("Play");
-    NSMenuItem * const playItem = [[NSMenuItem alloc] initWithTitle:playTitle
-                                                             action:@selector(playClickedOrSelectedEntry:)
-                                                      keyEquivalent:@""];
-    playItem.target = self;
-    [_contextMenu addItem:playItem];
-
-    if (entry.watchState == VLCLibraryVideoWatchStateInProgress) {
-        NSMenuItem * const restartItem = [[NSMenuItem alloc] initWithTitle:_NS("Play from Beginning")
-                                                                    action:@selector(playFromBeginning:)
-                                                             keyEquivalent:@""];
-        restartItem.target = self;
-        [_contextMenu addItem:restartItem];
-    }
-
-    if (entry.watchState != VLCLibraryVideoWatchStateNotStarted) {
-        NSMenuItem * const unwatchedItem = [[NSMenuItem alloc] initWithTitle:_NS("Mark as Not Started")
-                                                                      action:@selector(markAsUnwatched:)
-                                                               keyEquivalent:@""];
-        unwatchedItem.target = self;
-        [_contextMenu addItem:unwatchedItem];
-    }
-
-    [_contextMenu addItem:NSMenuItem.separatorItem];
-    NSMenuItem * const finderItem = [[NSMenuItem alloc] initWithTitle:_NS("Show in Finder")
-                                                               action:@selector(showEntryInFinder:)
-                                                        keyEquivalent:@""];
-    finderItem.target = self;
-    [_contextMenu addItem:finderItem];
-}
-
-- (void)menuNeedsUpdate:(NSMenu *)menu
-{
-    if (menu == _contextMenu) {
-        [self rebuildContextMenu];
-    } else if (menu == _foldersButton.menu) {
-        [self rebuildFoldersMenu];
+    if (node.isFolder) {
+        if (node.folderIsUnavailable) {
+            NSBeep();
+            return;
+        }
+        [self navigateToPath:node.folderPath];
+    } else if (node.entry != nil) {
+        [self playEntry:node.entry fromBeginning:NO];
     }
 }
 
-// MARK: - NSTableViewDataSource
-
-- (NSInteger)numberOfRowsInTableView:(NSTableView *)tableView
+- (void)collectionViewRequestsNavigationBack:(VLCLibraryVideoFoldersCollectionView *)collectionView
 {
-    return (NSInteger)_displayedEntries.count;
+    [self goBack:nil];
 }
 
-- (void)tableView:(NSTableView *)tableView sortDescriptorsDidChange:(NSArray<NSSortDescriptor *> *)oldDescriptors
+- (NSMenuItem *)menuItemWithTitle:(NSString *)title action:(SEL)action representedObject:(nullable id)object
 {
-    NSSortDescriptor * const descriptor = tableView.sortDescriptors.firstObject;
-    if (descriptor.key == nil) {
-        return;
-    }
-    _sortKey = descriptor.key;
-    _sortAscending = descriptor.ascending;
-    NSUserDefaults * const defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setObject:_sortKey forKey:VLCVideoFoldersSortKeyDefaultsKey];
-    [defaults setBool:_sortAscending forKey:VLCVideoFoldersSortAscendingDefaultsKey];
-    [self applyFilterAndSort];
+    NSMenuItem * const item = [[NSMenuItem alloc] initWithTitle:title action:action keyEquivalent:@""];
+    item.target = self;
+    item.representedObject = object;
+    return item;
 }
 
-// MARK: - NSTableViewDelegate
-
-- (nullable NSView *)tableView:(NSTableView *)tableView
-            viewForTableColumn:(nullable NSTableColumn *)tableColumn
-                           row:(NSInteger)row
+- (nullable NSMenu *)collectionView:(VLCLibraryVideoFoldersCollectionView *)collectionView
+             menuForItemAtIndexPath:(NSIndexPath *)indexPath
 {
-    VLCLibraryVideoFoldersEntry * const entry = [self entryAtRow:row];
-    NSString * const identifier = tableColumn.identifier;
-    if (entry == nil || identifier == nil) {
+    VLCLibraryVideoFoldersNode * const node = [self nodeAtIndexPath:indexPath];
+    if (node == nil) {
         return nil;
     }
 
-    if ([identifier isEqualToString:VLCVideoFoldersThumbnailColumn]) {
-        VLCLibraryVideoFoldersThumbnailCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
-        if (cell == nil) {
-            cell = [[VLCLibraryVideoFoldersThumbnailCellView alloc] initWithFrame:NSZeroRect];
-            cell.identifier = identifier;
+    NSMenu * const menu = [[NSMenu alloc] init];
+    if (node.isFolder) {
+        if (!node.folderIsUnavailable) {
+            [menu addItem:[self menuItemWithTitle:_NS("Open") action:@selector(openSelectedFolder:) representedObject:nil]];
         }
-        [cell configureWithEntry:entry];
-        return cell;
-    } else if ([identifier isEqualToString:VLCVideoFoldersNameColumn]) {
-        VLCLibraryVideoFoldersNameCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
-        if (cell == nil) {
-            cell = [[VLCLibraryVideoFoldersNameCellView alloc] initWithFrame:NSZeroRect];
-            cell.identifier = identifier;
+        [menu addItem:[self menuItemWithTitle:_NS("Show in Finder")
+                                       action:@selector(showPathInFinder:)
+                            representedObject:node.folderPath]];
+        if (node.libraryFolder != nil) {
+            [menu addItem:NSMenuItem.separatorItem];
+            [menu addItem:[self menuItemWithTitle:_NS("Refresh")
+                                           action:@selector(refreshLibraryFolder:)
+                                representedObject:node.libraryFolder]];
+            [menu addItem:[self menuItemWithTitle:_NS("Remove from Video Library…")
+                                           action:@selector(removeLibraryFolder:)
+                                representedObject:node.libraryFolder]];
         }
-        [cell configureWithEntry:entry];
-        return cell;
-    } else if ([identifier isEqualToString:VLCVideoFoldersProgressColumn]) {
-        VLCLibraryVideoFoldersProgressCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
-        if (cell == nil) {
-            cell = [[VLCLibraryVideoFoldersProgressCellView alloc] initWithFrame:NSZeroRect];
-            cell.identifier = identifier;
-        }
-        [cell configureWithEntry:entry];
-        return cell;
+        return menu;
     }
 
-    VLCLibraryVideoFoldersTextCellView *cell = [tableView makeViewWithIdentifier:identifier owner:self];
-    if (cell == nil) {
-        cell = [[VLCLibraryVideoFoldersTextCellView alloc] initWithFrame:NSZeroRect];
-        cell.identifier = identifier;
+    VLCLibraryVideoFoldersEntry * const entry = node.entry;
+    const BOOL inProgress = entry.watchState == VLCLibraryVideoWatchStateInProgress;
+    [menu addItem:[self menuItemWithTitle:inProgress ? _NS("Resume") : _NS("Play")
+                                   action:@selector(playSelectedVideo:)
+                        representedObject:nil]];
+    if (inProgress) {
+        [menu addItem:[self menuItemWithTitle:_NS("Play from Beginning")
+                                       action:@selector(playSelectedVideoFromBeginning:)
+                            representedObject:nil]];
     }
-    if ([identifier isEqualToString:VLCVideoFoldersDurationColumn]) {
-        [cell configureWithString:entry.durationString secondary:NO];
-    } else {
-        [cell configureWithString:entry.lastWatchedString secondary:entry.lastWatchedDate == nil];
+    if (entry.watchState != VLCLibraryVideoWatchStateNotStarted) {
+        [menu addItem:[self menuItemWithTitle:_NS("Mark as Not Started")
+                                       action:@selector(markSelectedVideoAsNotStarted:)
+                            representedObject:nil]];
     }
-    return cell;
+    [menu addItem:NSMenuItem.separatorItem];
+    [menu addItem:[self menuItemWithTitle:_NS("Show in Finder")
+                                   action:@selector(showPathInFinder:)
+                        representedObject:entry.fileURL.isFileURL ? entry.fileURL.path : nil]];
+    return menu;
+}
+
+// MARK: - NSCollectionViewDataSource
+
+- (NSInteger)collectionView:(NSCollectionView *)collectionView numberOfItemsInSection:(NSInteger)section
+{
+    return (NSInteger)_nodes.count;
+}
+
+- (NSCollectionViewItem *)collectionView:(NSCollectionView *)collectionView
+     itemForRepresentedObjectAtIndexPath:(NSIndexPath *)indexPath
+{
+    VLCLibraryVideoFoldersGridItem * const item =
+        [collectionView makeItemWithIdentifier:VLCLibraryVideoFoldersGridItemIdentifier forIndexPath:indexPath];
+    VLCLibraryVideoFoldersNode * const node = [self nodeAtIndexPath:indexPath];
+    if (node != nil) {
+        [item configureWithNode:node scanning:_scanning];
+    }
+    return item;
 }
 
 @end

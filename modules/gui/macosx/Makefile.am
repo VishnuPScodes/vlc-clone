@@ -362,8 +362,10 @@ libmacosx_plugin_la_SOURCES = \
 	gui/macosx/library/history-library/VLCLibraryHistoryViewController.m \
 	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersEntry.h \
 	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersEntry.m \
-	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersTableCellViews.h \
-	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersTableCellViews.m \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersGridItem.h \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersGridItem.m \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersNode.h \
+	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersNode.m \
 	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersViewController.h \
 	gui/macosx/library/video-folders-library/VLCLibraryVideoFoldersViewController.m \
 	gui/macosx/library/media-source/VLCLibraryMediaSourceViewController.h \

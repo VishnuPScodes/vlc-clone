@@ -1,5 +1,5 @@
 /*****************************************************************************
- * VLCLibraryVideoFoldersTableCellViews.h: MacOS X interface module
+ * VLCLibraryVideoFoldersGridItem.h: MacOS X interface module
  *****************************************************************************
  * Copyright (C) 2026 VLC authors and VideoLAN
  *
@@ -22,26 +22,21 @@
 
 NS_ASSUME_NONNULL_BEGIN
 
-@class VLCLibraryVideoFoldersEntry;
+@class VLCLibraryVideoFoldersNode;
 
-/// Thumbnail of a video, loaded asynchronously through the library image cache
-@interface VLCLibraryVideoFoldersThumbnailCellView : NSTableCellView
-- (void)configureWithEntry:(VLCLibraryVideoFoldersEntry *)entry;
-@end
+extern NSUserInterfaceItemIdentifier const VLCLibraryVideoFoldersGridItemIdentifier;
 
-/// File name with the containing folder below it
-@interface VLCLibraryVideoFoldersNameCellView : NSTableCellView
-- (void)configureWithEntry:(VLCLibraryVideoFoldersEntry *)entry;
-@end
+/**
+ * Grid tile of the Video Library: a video (thumbnail with a watching progress
+ * line, duration and completion badges) or a folder (icon with the overall
+ * progress of the videos inside).
+ */
+@interface VLCLibraryVideoFoldersGridItem : NSCollectionViewItem
 
-/// Single line of (optionally secondary-styled) text
-@interface VLCLibraryVideoFoldersTextCellView : NSTableCellView
-- (void)configureWithString:(NSString *)string secondary:(BOOL)secondary;
-@end
+@property (class, readonly) NSSize itemSize;
 
-/// Watching progress bar with a percentage label below it
-@interface VLCLibraryVideoFoldersProgressCellView : NSTableCellView
-- (void)configureWithEntry:(VLCLibraryVideoFoldersEntry *)entry;
+- (void)configureWithNode:(VLCLibraryVideoFoldersNode *)node scanning:(BOOL)scanning;
+
 @end
 
 NS_ASSUME_NONNULL_END
