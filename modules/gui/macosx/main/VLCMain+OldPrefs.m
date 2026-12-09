@@ -31,6 +31,7 @@
 
 #import "extensions/NSString+Helpers.h"
 #import "preferences/VLCSimplePrefsController.h"
+#import "windows/video/VLCMainVideoViewController.h"
 
 @implementation VLCMain(OldPrefs)
 
@@ -38,8 +39,15 @@ static const int kCurrentPreferencesVersion = 4;
 
 + (void)initialize
 {
-    NSDictionary *appDefaults = [NSDictionary dictionaryWithObject:[NSNumber numberWithInt:kCurrentPreferencesVersion]
-                                                            forKey:kVLCPreferencesVersion];
+    /* The classic video player layout (controls bar with seek bar and time
+     * always visible below the video) is meant to be the default, but on a
+     * fresh install the first-launch code setting it is skipped because the
+     * preferences version below is already current. Register it as a
+     * default instead; it can still be turned off in the preferences. */
+    NSDictionary *appDefaults = @{
+        kVLCPreferencesVersion: @(kCurrentPreferencesVersion),
+        VLCUseClassicVideoPlayerLayoutKey: @YES,
+    };
 
     [[NSUserDefaults standardUserDefaults] registerDefaults:appDefaults];
 }

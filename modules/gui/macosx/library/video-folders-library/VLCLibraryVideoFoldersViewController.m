@@ -1040,7 +1040,6 @@ activateItemAtIndexPath:(NSIndexPath *)indexPath;
         VLCMain.sharedInstance.playQueueController.playerController;
     NSString * const mrl = entry.mediaItem.inputItem.MRL;
     playerController.mediaMRLToPlayFromBeginning = fromBeginning ? mrl : nil;
-    playerController.mediaMRLToResumeWithoutAsking = fromBeginning ? nil : mrl;
     [VLCMain.sharedInstance.libraryController appendItemToPlayQueue:entry.mediaItem playImmediately:YES];
 }
 

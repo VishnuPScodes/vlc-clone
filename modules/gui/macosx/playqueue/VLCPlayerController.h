@@ -345,14 +345,6 @@ extern const CGFloat VLCVolumeDefault;
 @property (readwrite, copy, nullable) NSString *mediaMRLToPlayFromBeginning;
 
 /**
- * MRL of a media which should resume from its last saved position without
- * asking the next time it becomes the current media (e.g. when explicitly
- * opened from the Video Library). The "never resume" preference still applies.
- * Consumed (reset to nil) by the playback continuity handling.
- */
-@property (readwrite, copy, nullable) NSString *mediaMRLToResumeWithoutAsking;
-
-/**
  * get the relevant media library item for the current media item
  * @return the current media library media, NULL if no current input item OR is not an ML item
  */

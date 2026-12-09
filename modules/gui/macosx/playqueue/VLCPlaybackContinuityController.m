@@ -153,20 +153,14 @@ static NSString *VLCRecentlyPlayedMediaListKey = @"recentlyPlayedMediaList";
 
     /* Requests made when explicitly opening a media (e.g. from the Video
      * Library) only apply to that media, and only once. */
-    NSString * const mrl = inputItem.MRL;
     NSString * const fromBeginningMRL = playerController.mediaMRLToPlayFromBeginning;
-    NSString * const resumeWithoutAskingMRL = playerController.mediaMRLToResumeWithoutAsking;
     playerController.mediaMRLToPlayFromBeginning = nil;
-    playerController.mediaMRLToResumeWithoutAsking = nil;
-    if (fromBeginningMRL != nil && [fromBeginningMRL isEqualToString:mrl])
+    if (fromBeginningMRL != nil && [fromBeginningMRL isEqualToString:inputItem.MRL])
         return;
-    const BOOL resumeWithoutAsking = resumeWithoutAskingMRL != nil && [resumeWithoutAskingMRL isEqualToString:mrl];
 
     int settingValue = (int)config_GetInt("macosx-continue-playback");
     if (settingValue == 2) // never resume
         return;
-    if (resumeWithoutAsking)
-        settingValue = 1; // always
 
     /* allow the user to over-write the start/stop/run-time */
     NSArray<NSString *> * const options = inputItem.options;
